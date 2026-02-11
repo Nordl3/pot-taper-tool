@@ -1,0 +1,484 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Pot + Taper Resistor Curve Visualiser (E24)</title>
+  <style>
+    :root{ font-family: system-ui, Arial, sans-serif; color-scheme: dark; }
+    body{ margin:0; padding:16px; background:#0f0f10; color:#eee; }
+    .wrap{ max-width:1100px; margin:0 auto; display:grid; gap:14px; }
+    .panel{ background:#171718; border:1px solid #2a2a2d; border-radius:14px; padding:14px; }
+    .grid{ display:grid; grid-template-columns: 1.2fr 0.8fr; gap:14px; align-items:stretch; }
+    @media (max-width: 980px){ .grid{ grid-template-columns:1fr; } }
+    .controls{ display:grid; gap:12px; }
+    .row{ display:grid; grid-template-columns: 1fr 1fr; gap:12px; }
+    @media (max-width: 680px){ .row{ grid-template-columns:1fr; } }
+    label{ display:grid; gap:6px; font-size:14px; }
+    select, input[type="range"], button{
+      background:#101012; color:#eee; border:1px solid #34343a; border-radius:12px;
+      padding:10px;
+    }
+    input[type="range"]{ padding:0; height:38px; }
+    .mini{ font-size:12px; color:#b8b8c0; line-height:1.25; }
+    .valuepill{
+      display:inline-flex; gap:8px; align-items:center;
+      background:#101012; border:1px solid #34343a; border-radius:999px;
+      padding:6px 10px; font-size:13px;
+    }
+    .valuepill b{ font-weight:700; color:#fff; }
+    canvas{
+      width:100%; height:420px; display:block;
+      border-radius:14px; background:#0b0b0d; border:1px solid #2a2a2d;
+    }
+    .schem{
+      background:#101012; border:1px solid #34343a; border-radius:14px;
+      padding:10px;
+      display:flex; align-items:center; justify-content:center;
+      min-height: 280px;
+    }
+    .btnrow{ display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+    button{ cursor:pointer; }
+    button:hover{ border-color:#5a5a66; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+  <div class="panel grid">
+    <div class="controls">
+      <div class="row">
+        <label>
+          Pot value (Rp) — E24 slider (1k → 2.2M)
+          <input id="rpIdx" type="range" min="0" max="0" value="0" />
+          <div class="mini">
+            <span class="valuepill">Rp: <b id="rpText">—</b></span>
+          </div>
+        </label>
+
+        <label>
+          Taper resistor (Rs) — E24 slider (1k → 2.2M)
+          <input id="rsIdx" type="range" min="0" max="0" value="0" />
+          <div class="mini">
+            <span class="valuepill">Rs: <b id="rsText">—</b></span>
+          </div>
+        </label>
+      </div>
+
+      <div class="row">
+        <label>
+          Wiring mode
+          <select id="mode">
+            <option value="wiper_to_gnd">Resistor from wiper → GND (log-ish)</option>
+            <option value="wiper_to_vin">Resistor from wiper → Vin (rev-log-ish)</option>
+          </select>
+          <div class="mini">Same math, different feel. This is the “which end did you strap it to?” switch.</div>
+        </label>
+
+        <label>
+          Pot taper (optional model)
+          <select id="taper">
+            <option value="linear">Linear (baseline)</option>
+            <option value="audio">Audio-ish (approx 10% @ 50%)</option>
+            <option value="rev_audio">Reverse audio-ish</option>
+          </select>
+          <div class="mini">This doesn’t change Rp the value — only how position maps to resistance split.</div>
+        </label>
+      </div>
+
+      <div class="row">
+        <label>
+          Knob position
+          <input id="pos" type="range" min="0" max="100" value="50" />
+          <div class="mini">
+            <span class="valuepill">x: <b id="posText">50%</b></span>
+            <span class="valuepill">Vout/Vin: <b id="vNow">—</b></span>
+          </div>
+        </label>
+
+        <label>
+          Plot scale
+          <select id="scale">
+            <option value="linear">Linear (Vout/Vin)</option>
+            <option value="db">dB (20log10)</option>
+          </select>
+          <div class="mini">dB is often clearer for “audio taper” intuition.</div>
+        </label>
+      </div>
+
+      <div class="btnrow">
+        <button id="swap">Swap ends (quick check)</button>
+        <button id="copyLink">Copy link to this setup</button>
+        <span class="mini">Tip: baseline (no strap) is shown as a faint curve.</span>
+      </div>
+    </div>
+
+    <div class="schem">
+      <!-- Simple static-ish SVG schematic with live value boxes -->
+      <svg id="svg" viewBox="0 0 420 320" width="100%" height="100%" style="max-width:520px;">
+        <!-- rails -->
+        <line x1="70" y1="40" x2="70" y2="280" stroke="#777" stroke-width="3"/>
+        <text x="52" y="30" fill="#bbb" font-size="14">Vin</text>
+        <text x="52" y="304" fill="#bbb" font-size="14">GND</text>
+
+        <!-- pot track -->
+        <line x1="180" y1="70" x2="180" y2="250" stroke="#9aa" stroke-width="10" stroke-linecap="round" opacity="0.35"/>
+        <line x1="180" y1="70" x2="180" y2="250" stroke="#ccd" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+
+        <!-- pot terminals -->
+        <circle cx="180" cy="70" r="6" fill="#bbb"/>
+        <circle cx="180" cy="250" r="6" fill="#bbb"/>
+
+        <!-- connect pot ends to rails -->
+        <line x1="70" y1="60" x2="180" y2="70" stroke="#777" stroke-width="3"/>
+        <line x1="70" y1="270" x2="180" y2="250" stroke="#777" stroke-width="3"/>
+
+        <!-- wiper -->
+        <line x1="180" y1="160" x2="260" y2="160" stroke="#ddd" stroke-width="3"/>
+        <circle id="wiperDot" cx="180" cy="160" r="7" fill="#66e"/>
+        <text x="268" y="165" fill="#ddd" font-size="14">Vout</text>
+
+        <!-- strap resistor symbol (drawn between Vout node and selected rail) -->
+        <polyline id="rsZig" points="260,160 275,150 290,170 305,150 320,170 335,150 350,170 365,160"
+                  fill="none" stroke="#66e" stroke-width="3" stroke-linejoin="round" stroke-linecap="round"/>
+        <line id="rsTail" x1="365" y1="160" x2="70" y2="60" stroke="#66e" stroke-width="3" opacity="0.0"/>
+
+        <!-- value boxes -->
+        <rect x="210" y="88" width="190" height="34" rx="10" fill="#0b0b0d" stroke="#34343a"/>
+        <text x="220" y="110" fill="#bbb" font-size="13">Rtop:</text>
+        <text id="rtopTxt" x="278" y="110" fill="#fff" font-size="13">—</text>
+
+        <rect x="210" y="200" width="190" height="34" rx="10" fill="#0b0b0d" stroke="#34343a"/>
+        <text x="220" y="222" fill="#bbb" font-size="13">Rbot:</text>
+        <text id="rbotTxt" x="278" y="222" fill="#fff" font-size="13">—</text>
+
+        <rect x="210" y="244" width="190" height="34" rx="10" fill="#0b0b0d" stroke="#34343a"/>
+        <text x="220" y="266" fill="#bbb" font-size="13">Eff leg:</text>
+        <text id="reffTxt" x="278" y="266" fill="#fff" font-size="13">—</text>
+
+        <rect x="210" y="44" width="190" height="34" rx="10" fill="#0b0b0d" stroke="#34343a"/>
+        <text x="220" y="66" fill="#bbb" font-size="13">Rs:</text>
+        <text id="rsBox" x="278" y="66" fill="#fff" font-size="13">—</text>
+
+        <rect x="18" y="130" width="165" height="56" rx="12" fill="#0b0b0d" stroke="#34343a"/>
+        <text x="28" y="152" fill="#bbb" font-size="13">x (position):</text>
+        <text id="xBox" x="118" y="152" fill="#fff" font-size="13">—</text>
+        <text x="28" y="174" fill="#bbb" font-size="13">Vout/Vin:</text>
+        <text id="vBox" x="118" y="174" fill="#fff" font-size="13">—</text>
+      </svg>
+    </div>
+  </div>
+
+  <canvas id="c" width="1100" height="420"></canvas>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+
+  // --- E24 generation: 1k -> 2.2M (inclusive) ---
+  const E24_BASE = [1.0,1.1,1.2,1.3,1.5,1.6,1.8,2.0,2.2,2.4,2.7,3.0,3.3,3.6,3.9,4.3,4.7,5.1,5.6,6.2,6.8,7.5,8.2,9.1];
+
+  function buildE24List(minOhm=1000, maxOhm=2200000){
+    const out = [];
+    const decades = [1e3,1e4,1e5,1e6,1e7];
+    for (const d of decades){
+      for (const b of E24_BASE){
+        const v = Math.round(b*d);
+        if (v >= minOhm && v <= maxOhm) out.push(v);
+      }
+    }
+    // Ensure exact endpoints if they happen to be present naturally (they are for these ranges)
+    out.sort((a,b)=>a-b);
+    // de-dupe
+    return out.filter((v,i)=> i===0 || v!==out[i-1]);
+  }
+
+  const E24 = buildE24List(1000, 2200000);
+
+  // --- helpers ---
+  function clamp(v,a,b){ return Math.max(a, Math.min(b,v)); }
+  function par(a,b){
+    if (!isFinite(a)) return b;
+    if (!isFinite(b)) return a;
+    if (a===0 || b===0) return 0;
+    return 1/(1/a + 1/b);
+  }
+  function fmtOhm(v){
+    if (!isFinite(v)) return "∞";
+    if (v >= 1e6) return (v/1e6).toFixed(v%1e6?2:1).replace(/\.0+$/,'') + " MΩ";
+    if (v >= 1e3) return (v/1e3).toFixed(v%1e3?2:1).replace(/\.0+$/,'') + " kΩ";
+    return v.toFixed(0) + " Ω";
+  }
+  function fmtRatio(r){ return (r*100).toFixed(1) + "%"; }
+  function fmtDb(r){
+    if (r<=0) return "-∞ dB";
+    return (20*Math.log10(r)).toFixed(2) + " dB";
+  }
+
+  // --- taper model ---
+  // Approx audio taper: 50% rotation -> ~10% voltage (common “audio” rule-of-thumb)
+  // f(0.5)=0.1 => 0.5^a=0.1 => a=log(0.1)/log(0.5) ≈ 3.3219
+  const AUDIO_A = Math.log(0.1)/Math.log(0.5);
+
+  function baseFraction(x, taper){
+    x = clamp(x,0,1);
+    if (taper === "linear") return x;
+    if (taper === "audio")  return Math.pow(x, AUDIO_A);
+    if (taper === "rev_audio") return 1 - Math.pow(1-x, AUDIO_A);
+    return x;
+  }
+
+  // Main transfer with strap resistor
+  function vRatio(x, Rp, Rs, mode, taper){
+    const f = baseFraction(x, taper); // fraction of total resistance below wiper in the pot model
+    const Rtop = Rp * (1 - f);
+    const Rbot = Rp * f;
+
+    if (mode === "wiper_to_gnd"){
+      const botEff = par(Rbot, Rs);
+      return { r: botEff / (Rtop + botEff), Rtop, Rbot, Reff: botEff };
+    } else {
+      const topEff = par(Rtop, Rs);
+      return { r: Rbot / (topEff + Rbot), Rtop, Rbot, Reff: topEff };
+    }
+  }
+
+  // --- DOM wiring ---
+  const rpIdx = $("rpIdx"), rsIdx = $("rsIdx");
+  const rpText = $("rpText"), rsText = $("rsText");
+  const modeEl = $("mode"), taperEl = $("taper");
+  const posEl = $("pos"), posText = $("posText"), vNow = $("vNow");
+  const scaleEl = $("scale");
+
+  // SVG bits
+  const wiperDot = $("wiperDot");
+  const rtopTxt = $("rtopTxt"), rbotTxt = $("rbotTxt"), reffTxt = $("reffTxt"), rsBox = $("rsBox");
+  const xBox = $("xBox"), vBox = $("vBox");
+  const rsTail = $("rsTail");
+
+  // canvas
+  const canvas = $("c"), ctx = canvas.getContext("2d");
+
+  // init slider ranges
+  rpIdx.max = String(E24.length - 1);
+  rsIdx.max = String(E24.length - 1);
+
+  // defaults: Rp=100k, Rs=22k if possible
+  function idxOfClosest(val){
+    let best = 0, bd = Infinity;
+    for (let i=0;i<E24.length;i++){
+      const d = Math.abs(E24[i]-val);
+      if (d < bd){ bd = d; best = i; }
+    }
+    return best;
+  }
+  rpIdx.value = String(idxOfClosest(100000));
+  rsIdx.value = String(idxOfClosest(22000));
+
+  // URL state (optional but handy)
+  function readState(){
+    const p = new URLSearchParams(location.search);
+    const rp = Number(p.get("rp"));
+    const rs = Number(p.get("rs"));
+    const pos = Number(p.get("x"));
+    const mode = p.get("mode");
+    const taper = p.get("taper");
+    const scale = p.get("scale");
+
+    if (isFinite(rp)) rpIdx.value = String(idxOfClosest(rp));
+    if (isFinite(rs)) rsIdx.value = String(idxOfClosest(rs));
+    if (isFinite(pos)) posEl.value = String(clamp(pos,0,100));
+    if (mode === "wiper_to_gnd" || mode === "wiper_to_vin") modeEl.value = mode;
+    if (["linear","audio","rev_audio"].includes(taper)) taperEl.value = taper;
+    if (["linear","db"].includes(scale)) scaleEl.value = scale;
+  }
+  readState();
+
+  function writeState(){
+    const Rp = E24[Number(rpIdx.value)];
+    const Rs = E24[Number(rsIdx.value)];
+    const x = Number(posEl.value);
+    const p = new URLSearchParams();
+    p.set("rp", Rp);
+    p.set("rs", Rs);
+    p.set("x", x);
+    p.set("mode", modeEl.value);
+    p.set("taper", taperEl.value);
+    p.set("scale", scaleEl.value);
+    const url = location.pathname + "?" + p.toString();
+    history.replaceState(null, "", url);
+  }
+
+  function draw(){
+    const Rp = E24[Number(rpIdx.value)];
+    const Rs = E24[Number(rsIdx.value)];
+    const mode = modeEl.value;
+    const taper = taperEl.value;
+    const scale = scaleEl.value;
+
+    rpText.textContent = fmtOhm(Rp);
+    rsText.textContent = fmtOhm(Rs);
+
+    const x = Number(posEl.value)/100;
+    posText.textContent = Math.round(x*100) + "%";
+
+    // Update curve arrays
+    const N = 700; // fixed (no user control)
+    const xs = new Array(N), ys = new Array(N), ysBase = new Array(N);
+
+    let yMin = Infinity, yMax = -Infinity;
+
+    for (let i=0;i<N;i++){
+      const xx = i/(N-1);
+      xs[i]=xx;
+
+      const out = vRatio(xx, Rp, Rs, mode, taper).r;
+      const base = vRatio(xx, Rp, Infinity, mode, taper).r; // baseline: no strap
+
+      let y = out, yb = base;
+      if (scale === "db"){
+        y = (out<=0) ? -120 : Math.max(-120, 20*Math.log10(out));
+        yb = (base<=0) ? -120 : Math.max(-120, 20*Math.log10(base));
+        yMax = 0; yMin = -120;
+      } else {
+        yMax = 1; yMin = 0;
+      }
+
+      ys[i]=y; ysBase[i]=yb;
+    }
+
+    // Canvas clear + plot area
+    const W = canvas.width, H = canvas.height;
+    ctx.clearRect(0,0,W,H);
+
+    const padL=64, padR=16, padT=16, padB=46;
+    const x0=padL, y0=padT, x1=W-padR, y1=H-padB;
+
+    // Grid
+    ctx.strokeStyle="#202026"; ctx.lineWidth=1;
+    for (let k=0;k<=10;k++){
+      const gx = x0+(x1-x0)*(k/10);
+      ctx.beginPath(); ctx.moveTo(gx,y0); ctx.lineTo(gx,y1); ctx.stroke();
+    }
+    for (let k=0;k<=10;k++){
+      const gy = y0+(y1-y0)*(k/10);
+      ctx.beginPath(); ctx.moveTo(x0,gy); ctx.lineTo(x1,gy); ctx.stroke();
+    }
+
+    // Axes
+    ctx.strokeStyle="#3a3a44"; ctx.lineWidth=1.5;
+    ctx.beginPath(); ctx.moveTo(x0,y1); ctx.lineTo(x1,y1); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(x0,y0); ctx.lineTo(x0,y1); ctx.stroke();
+
+    // Labels
+    ctx.fillStyle="#b8b8c0"; ctx.font="12px system-ui, sans-serif";
+    ctx.fillText("Knob position →", (x0+x1)/2 - 45, H-16);
+
+    const yLabel = (scale==="linear") ? "Vout/Vin" : "dB";
+    ctx.save(); ctx.translate(16,(y0+y1)/2+18); ctx.rotate(-Math.PI/2);
+    ctx.fillText(yLabel,0,0); ctx.restore();
+
+    // Tick labels
+    ctx.fillStyle="#8e8ea0";
+    for (let k=0;k<=10;k++){
+      const xx=k/10, gx=x0+(x1-x0)*xx;
+      ctx.fillText((xx*100).toFixed(0)+"%", gx-10, y1+18);
+    }
+    for (let k=0;k<=10;k++){
+      const t=k/10, gy=y0+(y1-y0)*t;
+      const v = yMax + (yMin-yMax)*t;
+      const s = (scale==="linear") ? v.toFixed(2) : v.toFixed(0);
+      ctx.fillText(s, 10, gy+4);
+    }
+
+    // baseline curve (faint)
+    ctx.strokeStyle="#6a6a77"; ctx.lineWidth=2; ctx.globalAlpha=0.25;
+    ctx.beginPath();
+    for (let i=0;i<N;i++){
+      const px=x0+(x1-x0)*xs[i];
+      const py=y0+(y1-y0)*(1 - (ysBase[i]-yMin)/((yMax-yMin)||1));
+      if (i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+    ctx.globalAlpha=1;
+
+    // main curve
+    ctx.strokeStyle="#6666ee"; ctx.lineWidth=2.5;
+    ctx.beginPath();
+    for (let i=0;i<N;i++){
+      const px=x0+(x1-x0)*xs[i];
+      const py=y0+(y1-y0)*(1 - (ys[i]-yMin)/((yMax-yMin)||1));
+      if (i===0) ctx.moveTo(px,py); else ctx.lineTo(px,py);
+    }
+    ctx.stroke();
+
+    // marker at current x
+    const outNow = vRatio(x, Rp, Rs, mode, taper);
+    const r = outNow.r;
+
+    const yNow = (scale==="db") ? ((r<=0)?-120:Math.max(-120,20*Math.log10(r))) : r;
+    const mx = x0+(x1-x0)*x;
+    const my = y0+(y1-y0)*(1 - (yNow-yMin)/((yMax-yMin)||1));
+    ctx.fillStyle="#fff";
+    ctx.beginPath(); ctx.arc(mx,my,4.5,0,Math.PI*2); ctx.fill();
+
+    // readout text
+    vNow.textContent = (scale==="linear") ? fmtRatio(r) : fmtDb(r);
+
+    // update SVG schematic
+    const wiperY = 70 + (250-70)*(1 - x); // top=70, bottom=250 (invert so 0% at bottom feels right visually)
+    wiperDot.setAttribute("cy", String(wiperY));
+
+    // Strap tail: show connection to Vin or GND (just a visual line)
+    if (mode === "wiper_to_gnd"){
+      rsTail.setAttribute("x1","365"); rsTail.setAttribute("y1","160");
+      rsTail.setAttribute("x2","70");  rsTail.setAttribute("y2","270");
+      rsTail.setAttribute("opacity","0.65");
+    } else {
+      rsTail.setAttribute("x1","365"); rsTail.setAttribute("y1","160");
+      rsTail.setAttribute("x2","70");  rsTail.setAttribute("y2","60");
+      rsTail.setAttribute("opacity","0.65");
+    }
+
+    rtopTxt.textContent = fmtOhm(outNow.Rtop);
+    rbotTxt.textContent = fmtOhm(outNow.Rbot);
+    reffTxt.textContent = fmtOhm(outNow.Reff);
+    rsBox.textContent   = fmtOhm(Rs);
+    xBox.textContent    = Math.round(x*100) + "%";
+    vBox.textContent    = (scale==="linear") ? (r.toFixed(4) + " (" + fmtRatio(r) + ")") : fmtDb(r);
+
+    writeState();
+  }
+
+  let raf=null;
+  function schedule(){
+    if (raf) return;
+    raf=requestAnimationFrame(()=>{ raf=null; draw(); });
+  }
+
+  // events
+  [rpIdx, rsIdx, modeEl, taperEl, posEl, scaleEl].forEach(el=>{
+    el.addEventListener("input", schedule);
+    el.addEventListener("change", schedule);
+  });
+
+  $("swap").addEventListener("click", ()=>{
+    modeEl.value = (modeEl.value==="wiper_to_gnd") ? "wiper_to_vin" : "wiper_to_gnd";
+    schedule();
+  });
+
+  $("copyLink").addEventListener("click", async ()=>{
+    try{
+      await navigator.clipboard.writeText(location.href);
+      $("copyLink").textContent = "Copied!";
+      setTimeout(()=> $("copyLink").textContent="Copy link to this setup", 900);
+    }catch{
+      alert("Couldn’t access clipboard. You can copy the URL from the address bar.");
+    }
+  });
+
+  draw();
+})();
+</script>
+</body>
+</html>
